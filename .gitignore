@@ -9,6 +9,7 @@ __pycache__/
 
 # Runtime state
 sessions.json
+transcripts/
 *.log
 
 # The agent's scratch output (keep the directory, ignore its contents)

@@ -5,6 +5,7 @@
 
 # Local runtime state (lives on the volume in containers)
 sessions.json
+transcripts/
 *.log
 agent/workspace/*
 !agent/workspace/.gitkeep

@@ -6,9 +6,11 @@ Interaction model
 - DM the bot → every message is handled; one rolling session per DM.
 - @mention it in a channel → starts a thread; the thread is one session, and
   further replies in that thread are handled WITHOUT needing another @mention.
-- `!name args` runs the Claude Code slash command /name (Slack reserves the
-  real "/" prefix for its own slash commands, so we use "!").
-- Built-ins the wrapper answers itself: !help, !new (fresh session), !status.
+- `!name args` runs the agent's slash command /name (Slack reserves the real
+  "/" prefix for its own slash commands, so we use "!"). The Claude engine
+  expands these; the native engine expands them from the same command files.
+- Built-ins the wrapper answers itself: !help, !new (fresh session), !leave,
+  !status.
 
 Robustness notes
 ----------------
@@ -23,6 +25,10 @@ Robustness notes
   while the first turn is still running queue up instead of being dropped.
   `!new` keeps ownership while forgetting memory; `!leave` gives the thread
   back to the humans.
+- Approval gates (AGENT_GATED_TOOLS): a gated tool call parks its turn on a
+  Slack Approve/Deny message (see slack/approvals.py). The wait releases the
+  global semaphore — other conversations keep running — but keeps the
+  conversation lock, since that thread really is mid-turn.
 """
 
 from __future__ import annotations
@@ -38,8 +44,10 @@ from typing import Awaitable, Callable
 
 from ..agent_dir import AgentDefinition
 from ..config import Config
-from ..runner import TurnEvent, TurnResult, run_turn, uploadable_files
+from ..engines import TurnEvent, TurnResult, run_turn, uploadable_files
+from ..gates import GateRegistry
 from ..sessions import SessionStore, session_key
+from . import approvals
 from .format import chunk_message, md_to_mrkdwn
 
 log = logging.getLogger("slackagent")
@@ -112,8 +120,19 @@ def reply_thread_ts(event: dict) -> str | None:
     return event.get("ts")
 
 
+def engine_status(agent_def: AgentDefinition, config: Config) -> str:
+    """One line for !status / startup logs: which brain, and is it usable."""
+    eng = agent_def.engine
+    if eng.engine == "native":
+        import os
+        key = (os.getenv(eng.api_key_env) or "").strip()
+        key_state = "set" if key and not key.endswith("...") else "UNSET"
+        return f"{eng.describe()} · key ${eng.api_key_env} {key_state}"
+    return f"claude-code · {config.model or 'default model'} · {config.auth_summary()}"
+
+
 def help_text(agent_def: AgentDefinition, config: Config) -> str:
-    lines = [f"*{config.agent_name}* — a Claude Code session living in Slack."]
+    lines = [f"*{config.agent_name}* — a self-hosted AI agent living in Slack."]
     lines.append("Talk to me in plain language, or use a command:")
     if agent_def.commands:
         lines.append("")
@@ -193,8 +212,9 @@ class Deps:
     started_at: float = field(default_factory=time.time)
     seen: SeenEvents = field(default_factory=SeenEvents)
     locks: KeyedLocks = field(default_factory=KeyedLocks)
+    gates: GateRegistry = field(default_factory=GateRegistry)
     semaphore: asyncio.Semaphore = None  # type: ignore[assignment]
-    # Injectable for tests; production uses the real SDK runner.
+    # Injectable for tests; production uses the engine dispatcher (engines/).
     turn_runner: Callable[..., Awaitable[TurnResult]] = run_turn
 
     def __post_init__(self):
@@ -292,6 +312,8 @@ async def _react(client, channel: str, ts: str, name: str, *, add: bool) -> None
 
 
 def register(app, deps: Deps) -> None:
+    approvals.register(app, gates=deps.gates, config=deps.config)
+
     @app.event("app_mention")
     async def on_mention(event, client):
         # Never answer other bots (or our own echoes) — two bots mentioning
@@ -385,15 +407,23 @@ async def _process(deps: Deps, client, event: dict, *, explicit: bool) -> None:
             )
         elif parsed.meta == "status":
             uptime = int(time.time() - deps.started_at)
-            await reply(
-                f"*{config.agent_name}* status\n"
-                f"• auth: {config.auth_summary()}\n"
-                f"• model: {config.model or 'Claude Code default'}\n"
-                f"• permission mode: `{config.permission_mode}`\n"
-                f"• conversations: {len(deps.store)}\n"
-                f"• uptime: {uptime // 3600}h {(uptime % 3600) // 60}m\n"
-                f"• agent dir: `{config.agent_dir}`"
-            )
+            gating = "off"
+            if config.gated_tools:
+                pats = ", ".join(f"`{p}`" for p in config.gated_tools)
+                gating = f"{pats} — {len(deps.gates)} pending approval(s)"
+            lines = [
+                f"*{config.agent_name}* status",
+                f"• engine: {engine_status(deps.agent_def, config)}",
+            ]
+            if deps.agent_def.engine.engine == "claude-code":
+                lines.append(f"• permission mode: `{config.permission_mode}`")
+            lines += [
+                f"• approval gates: {gating}",
+                f"• conversations: {len(deps.store)}",
+                f"• uptime: {uptime // 3600}h {(uptime % 3600) // 60}m",
+                f"• agent dir: `{config.agent_dir}`",
+            ]
+            await reply("\n".join(lines))
         return
 
     # ── an actual agent turn ──
@@ -434,13 +464,29 @@ async def _run_turn_to_slack(
         elif ev.kind == "text":
             await status.update(f":speech_balloon: {_snippet(ev.text)}")
 
+    tool_gate = None
+    if config.gated_tools:
+        gate = approvals.make_tool_gate(
+            client=client, channel=channel, thread_ts=thread,
+            requested_by=event.get("user"), registry=deps.gates, config=config,
+            semaphore=deps.semaphore,
+        )
+
+        async def tool_gate(tool: str, tool_input: dict):
+            # Pin the status line on the wait — the gate message says what's
+            # pending, this says why nothing else is streaming.
+            await status.update(f":raised_hand: waiting for approval — `{tool}`",
+                                force=True)
+            return await gate(tool, tool_input)
+
     async def run(resume_id: str | None) -> TurnResult:
         return await deps.turn_runner(
             prompt=prompt,
             config=config,
-            agent_system_prompt=deps.agent_def.system_prompt,
+            agent_def=deps.agent_def,
             on_event=on_event,
             resume_session_id=resume_id,
+            tool_gate=tool_gate,
         )
 
     resume_id = deps.store.get(key)

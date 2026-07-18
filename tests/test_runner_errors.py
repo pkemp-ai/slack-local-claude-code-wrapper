@@ -7,7 +7,8 @@ import claude_agent_sdk
 from claude_agent_sdk import AssistantMessage, SystemMessage, TextBlock
 
 from slackagent.config import Config
-from slackagent.runner import run_turn
+from slackagent.agent_dir import AgentDefinition
+from slackagent.engines.claude_code import run_turn
 
 
 def _cfg(tmp_path):
@@ -35,7 +36,7 @@ async def test_midstream_crash_preserves_session_id(tmp_path, monkeypatch):
 
     monkeypatch.setattr(claude_agent_sdk, "query", fake_query)
     result = await run_turn(
-        prompt="hi", config=_cfg(tmp_path), agent_system_prompt=None,
+        prompt="hi", config=_cfg(tmp_path), agent_def=AgentDefinition(system_prompt=None),
         on_event=_noop_event,
     )
     assert result.success is False
@@ -55,7 +56,7 @@ async def test_preinit_crash_has_no_session_id(tmp_path, monkeypatch):
 
     monkeypatch.setattr(claude_agent_sdk, "query", fake_query)
     result = await run_turn(
-        prompt="hi", config=_cfg(tmp_path), agent_system_prompt=None,
+        prompt="hi", config=_cfg(tmp_path), agent_def=AgentDefinition(system_prompt=None),
         on_event=_noop_event, resume_session_id="s-old",
     )
     assert result.success is False

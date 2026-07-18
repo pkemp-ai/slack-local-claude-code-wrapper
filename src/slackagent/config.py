@@ -55,6 +55,16 @@ class Config:
     allowed_users: frozenset[str] = frozenset()
     # Extra env keys forwarded verbatim into each run (skill/command secrets).
     passthrough_env: tuple[str, ...] = ()
+    # Tool-name patterns (fnmatch: `mcp__hubspot__*`, `Write`) that require an
+    # in-Slack human approval before each call runs. Empty = no gating.
+    gated_tools: tuple[str, ...] = ()
+    # Slack user IDs whose Approve/Deny clicks count. Empty = fall back to
+    # allowed_users (and if THAT is empty, anyone — warned at startup).
+    approvers: frozenset[str] = frozenset()
+    # Seconds a gate waits for a decision before auto-denying.
+    approval_timeout: float = 3600.0
+    # Native engine: where per-conversation transcripts live (its "sessions").
+    transcripts_dir: Path = Path("./transcripts")
 
     @classmethod
     def from_env(cls, *, require_slack: bool = True) -> "Config":
@@ -70,6 +80,9 @@ class Config:
 
         agent_dir = Path(os.getenv("AGENT_DIR", "./agent")).expanduser().resolve()
         sessions_file = Path(os.getenv("AGENT_SESSIONS_FILE", "./sessions.json")).expanduser()
+        transcripts_dir = Path(
+            os.getenv("AGENT_TRANSCRIPTS_DIR", str(sessions_file.parent / "transcripts"))
+        ).expanduser()
 
         def _int(name: str, default: int) -> int:
             try:
@@ -100,6 +113,10 @@ class Config:
             disallowed_tools=_csv(os.getenv("AGENT_DISALLOWED_TOOLS")),
             allowed_users=frozenset(u.upper() for u in _csv(os.getenv("AGENT_ALLOWED_USERS"))),
             passthrough_env=_csv(os.getenv("AGENT_PASSTHROUGH_ENV")),
+            gated_tools=_csv(os.getenv("AGENT_GATED_TOOLS")),
+            approvers=frozenset(u.upper() for u in _csv(os.getenv("AGENT_APPROVERS"))),
+            approval_timeout=float(max(30, _int("AGENT_APPROVAL_TIMEOUT", 3600))),
+            transcripts_dir=transcripts_dir,
         )
 
     def is_authorized(self, user_id: str | None) -> bool:
@@ -113,6 +130,17 @@ class Config:
         if not self.allowed_users:
             return True
         return bool(user_id) and user_id.strip().upper() in self.allowed_users
+
+    def can_approve(self, user_id: str | None) -> bool:
+        """Whether a Slack user's Approve/Deny click on a gate counts.
+
+        AGENT_APPROVERS is the intended narrow set (e.g. revops stakeholders,
+        NOT everyone who may talk to the agent). When unset, falls back to
+        is_authorized — startup warns about that.
+        """
+        if self.approvers:
+            return bool(user_id) and user_id.strip().upper() in self.approvers
+        return self.is_authorized(user_id)
 
     def agent_env(self) -> dict[str, str]:
         """

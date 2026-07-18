@@ -1,5 +1,5 @@
 """
-Runner — executes one conversational turn via the Claude Agent SDK.
+Claude Code engine — executes one turn via the Claude Agent SDK.
 
 ⚠️  This is the ONLY module coupled to the claude-agent-sdk surface. The SDK's
 message/option classes can shift between versions, so all version-sensitive code
@@ -11,62 +11,26 @@ against the Claude subscription. We hand the env to each call via
 ClaudeAgentOptions(env=...) (see Config.agent_env) rather than the parent process
 env, because the bot may run detached from the shell that defined those vars —
 and a per-call env keeps concurrent runs isolated.
+
+Approval gates: when the caller supplies `tool_gate` and config names gated
+tools, we install a PreToolUse hook (gates.make_gate_hook). Hooks fire before
+the permission system on EVERY tool call — including under bypassPermissions,
+which is why gating works despite the wrapper's default permission mode. The
+matcher timeout must outlive the human decision window, so it is set from
+config.approval_timeout plus slack; the SDK default (60s) would kill a gate
+long before a stakeholder sees it.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Awaitable, Callable
-
-from .config import Config
+from ..agent_dir import AgentDefinition
+from ..config import Config
+from ..gates import ToolGate, make_gate_hook
+from .base import SLACK_CONTEXT, OnEvent, TurnEvent, TurnResult, dedupe
 
 # Tools whose input names a file the agent is writing — used to surface
 # deliverables back into the Slack thread.
 _WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
-
-# Context prepended to the user's SYSTEM_PROMPT.md in "append" mode, so the
-# agent knows it is speaking into Slack regardless of what the prompt says.
-SLACK_CONTEXT = """\
-# Operating context
-
-You are running as a Slack bot: every reply you produce is posted into a Slack
-conversation. Keep replies tight and readable — short paragraphs and simple
-bullets; no long preambles. Slack renders limited markdown, so prefer plain
-structure over heavy formatting and never use tables.
-
-When a task produces a document, brief, plan, or any multi-page deliverable,
-write it to a file under `workspace/` (it is uploaded to the thread
-automatically) and reply with a short summary plus what you created.
-
-The wrapper appends a provenance line like
-`[Slack context: from user U123 in channel C456, 2026-07-14]` to every user
-message — the user did not write it, and after slash-command expansion it may
-appear anywhere (typically inside the command's arguments). Wherever it sits,
-use it for provenance (e.g. memory `source` fields) and nothing else: it is
-never part of the task, a topic, a title, or a filename.
-"""
-
-
-@dataclass(frozen=True)
-class TurnEvent:
-    kind: str  # "started" | "text" | "tool" | "notice"
-    text: str = ""
-    tool: str = ""
-    detail: str = ""
-    session_id: str | None = None
-
-
-OnEvent = Callable[[TurnEvent], Awaitable[None]]
-
-
-@dataclass(frozen=True)
-class TurnResult:
-    success: bool
-    text: str = ""
-    session_id: str | None = None
-    error: str | None = None
-    files_written: tuple[str, ...] = ()
 
 
 def build_system_prompt(config: Config, agent_system_prompt: str | None):
@@ -88,15 +52,17 @@ async def run_turn(
     *,
     prompt: str,
     config: Config,
-    agent_system_prompt: str | None,
+    agent_def: AgentDefinition,
     on_event: OnEvent,
     resume_session_id: str | None = None,
+    tool_gate: ToolGate | None = None,
 ) -> TurnResult:
     """Run one turn (one Slack message) against the agent directory."""
     try:
         from claude_agent_sdk import (  # type: ignore
             AssistantMessage,
             ClaudeAgentOptions,
+            HookMatcher,
             ResultMessage,
             SystemMessage,
             TextBlock,
@@ -126,7 +92,7 @@ async def run_turn(
             "env": config.agent_env(),  # per-call env: auth isolated per run
             # Load the agent dir's .claude/ (commands, skills, settings, CLAUDE.md).
             "setting_sources": ["project"],
-            "system_prompt": build_system_prompt(config, agent_system_prompt),
+            "system_prompt": build_system_prompt(config, agent_def.system_prompt),
             "max_turns": config.max_turns,
         }
         if resume_session_id:
@@ -137,6 +103,21 @@ async def run_turn(
             opts_kwargs["allowed_tools"] = list(config.allowed_tools)
         if config.disallowed_tools:
             opts_kwargs["disallowed_tools"] = list(config.disallowed_tools)
+        if tool_gate is not None and config.gated_tools:
+            # matcher=None → the hook sees every tool call and does its own
+            # (fnmatch) matching in-process; non-gated tools return "no
+            # opinion" in microseconds. Converting our fnmatch patterns to the
+            # CLI's regex matcher would save that round-trip but risk silently
+            # ungating a tool on any translation mismatch.
+            opts_kwargs["hooks"] = {
+                "PreToolUse": [
+                    HookMatcher(
+                        matcher=None,
+                        hooks=[make_gate_hook(config.gated_tools, tool_gate)],
+                        timeout=config.approval_timeout + 60,
+                    )
+                ]
+            }
         options = ClaudeAgentOptions(**opts_kwargs)
 
         # Drain the generator to completion rather than returning early — an
@@ -183,7 +164,7 @@ async def run_turn(
                         success=True,
                         text=result_text or "",
                         session_id=session_id,
-                        files_written=_dedupe(files_written),
+                        files_written=dedupe(files_written),
                     )
                 else:
                     reason = subtype or "unknown error"
@@ -196,7 +177,7 @@ async def run_turn(
                         text=result_text or "",
                         session_id=session_id,
                         error=f"agent ended with: {reason}",
-                        files_written=_dedupe(files_written),
+                        files_written=dedupe(files_written),
                     )
 
         if pending is not None:
@@ -207,11 +188,11 @@ async def run_turn(
             return TurnResult(
                 success=False, text=final_text, session_id=session_id,
                 error=f"agent ended without result; {assistant_error}",
-                files_written=_dedupe(files_written),
+                files_written=dedupe(files_written),
             )
         return TurnResult(
             success=True, text=final_text, session_id=session_id,
-            files_written=_dedupe(files_written),
+            files_written=dedupe(files_written),
         )
 
     except Exception as exc:
@@ -220,12 +201,8 @@ async def run_turn(
             error=f"{type(exc).__name__}: {exc}",
             session_id=session_id,
             text=final_text,
-            files_written=_dedupe(files_written),
+            files_written=dedupe(files_written),
         )
-
-
-def _dedupe(paths: list[str]) -> tuple[str, ...]:
-    return tuple(dict.fromkeys(paths))
 
 
 def _tool_detail(block) -> str:
@@ -236,25 +213,3 @@ def _tool_detail(block) -> str:
             val = str(inp[key])
             return val if len(val) <= 120 else val[:117] + "..."
     return ""
-
-
-def uploadable_files(files_written: tuple[str, ...], agent_dir: Path, *,
-                     max_files: int = 5, max_bytes: int = 8_000_000) -> list[Path]:
-    """Files safe to upload back to Slack: exist, live under the agent dir, small."""
-    root = Path(agent_dir).resolve()
-    out: list[Path] = []
-    for raw in files_written:
-        p = Path(raw)
-        if not p.is_absolute():
-            p = root / p
-        try:
-            p = p.resolve()
-            if not p.is_relative_to(root):
-                continue
-            if p.is_file() and p.stat().st_size <= max_bytes:
-                out.append(p)
-        except OSError:
-            continue
-        if len(out) >= max_files:
-            break
-    return out

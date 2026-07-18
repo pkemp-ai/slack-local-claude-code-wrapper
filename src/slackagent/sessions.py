@@ -1,11 +1,12 @@
 """
-Conversation registry: Slack thread → Claude session id, persisted as JSON.
+Conversation registry: Slack thread → engine session id, persisted as JSON.
 
 Every Slack conversation (a DM, or a thread in a channel) maps to one entry.
 An entry means "this conversation is mine" (the bot answers plain replies in
 that thread); its session_id — possibly None right after `!new` or before the
-first turn finishes — is what the SDK resumes. Persisting the mapping means a
-bot restart keeps every conversation's memory.
+first turn finishes — is the opaque id the engine resumes from (the Claude
+SDK's session id, or the native engine's transcript id). Persisting the
+mapping means a bot restart keeps every conversation's memory.
 """
 
 from __future__ import annotations
@@ -54,7 +55,7 @@ class SessionStore:
             self._data = {}
 
     def get(self, key: str) -> str | None:
-        """The Claude session id to resume, if any."""
+        """The engine session id to resume, if any."""
         entry = self._data.get(key)
         return entry.get("session_id") if entry else None
 

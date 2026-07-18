@@ -1,6 +1,6 @@
 from slackagent.agent_dir import AgentDefinition, CommandInfo, SkillInfo
 from slackagent.config import Config
-from slackagent.runner import build_system_prompt
+from slackagent.engines.claude_code import build_system_prompt
 from slackagent.slack.listeners import (
     SeenEvents,
     format_slack_context,
@@ -127,8 +127,8 @@ def test_help_lists_commands_skills_builtins():
         commands=(CommandInfo("brief", "write a brief"),),
         skills=(SkillInfo("brand-voice", "apply the voice"),),
     )
-    text = help_text(agent, _cfg(agent_name="acmebot"))
-    assert "acmebot" in text
+    text = help_text(agent, _cfg(agent_name="marka"))
+    assert "marka" in text
     assert "`!brief` — write a brief" in text
     assert "brand-voice" in text
     assert "`!new`" in text and "`!help`" in text
@@ -151,9 +151,9 @@ def test_slack_context_dm_and_unknown_user():
 # ── system prompt assembly (runner) ──
 
 def test_system_prompt_append_mode_keeps_preset():
-    sp = build_system_prompt(_cfg(), "You are the ACME marketing agent.")
+    sp = build_system_prompt(_cfg(), "You are Marka.")
     assert sp["type"] == "preset" and sp["preset"] == "claude_code"
-    assert "You are the ACME marketing agent." in sp["append"]
+    assert "You are Marka." in sp["append"]
     assert "Slack" in sp["append"]  # operating-context header present
 
 

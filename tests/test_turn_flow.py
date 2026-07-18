@@ -6,7 +6,7 @@ from pathlib import Path
 
 from slackagent.agent_dir import AgentDefinition
 from slackagent.config import Config
-from slackagent.runner import TurnResult
+from slackagent.engines import TurnResult
 from slackagent.sessions import SessionStore
 from slackagent.slack.listeners import (
     Deps,
@@ -123,7 +123,7 @@ async def test_success_flow_posts_reply_and_saves_session(tmp_path):
 
     async def runner(**kw):
         calls.append(kw)
-        await kw["on_event"](__import__("slackagent.runner", fromlist=["TurnEvent"]).TurnEvent("started", session_id="s-1"))
+        await kw["on_event"](__import__("slackagent.engines", fromlist=["TurnEvent"]).TurnEvent("started", session_id="s-1"))
         return TurnResult(success=True, text="**bold** answer", session_id="s-1")
 
     deps, client = _deps(tmp_path, runner)

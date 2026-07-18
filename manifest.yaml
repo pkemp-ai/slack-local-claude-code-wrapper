@@ -32,6 +32,8 @@ oauth_config:
       - files:write         # upload files the agent produces
 
 settings:
+  interactivity:
+    is_enabled: true      # Approve/Deny buttons on approval gates (AGENT_GATED_TOOLS)
   event_subscriptions:
     bot_events:
       - app_mention         # @agent in a channel

@@ -7,7 +7,8 @@ campaign briefs, and content plans.
 <!--
 This file is your agent's job description, personality, and rulebook — the
 "system prompt". Rewrite everything in it for your company. The wrapper feeds
-it to Claude Code on every message, so edits apply on the bot's next restart.
+it to the agent's model on every message (whichever engine you run), so edits
+apply on the bot's next restart.
 -->
 
 ## What ACME does *(edit this whole section)*

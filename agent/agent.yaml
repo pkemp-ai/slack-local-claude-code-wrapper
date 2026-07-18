@@ -1,0 +1,36 @@
+# Which brain runs this agent. Flat key: value lines only (no nesting).
+# This file is safe to commit/ship — it names WHERE the API key lives (an env
+# var), never the key itself.
+#
+# Default (this file as shipped): Claude Code on your machine — the engine
+# the rest of the README assumes. Delete or keep this file; absent = same.
+engine: claude-code
+
+# ── BYOK: run this agent on any OpenAI-compatible model instead ──────────────
+# Uncomment `engine: native` + a model block. One dialect covers OpenAI,
+# OpenRouter, Groq, Together, Mistral, DeepSeek, local Ollama/vLLM, and the
+# OpenAI-compat endpoints of Anthropic and Gemini.
+#
+# OpenRouter (one key, whole catalog — model strings are provider/model):
+#engine: native
+#model: anthropic/claude-sonnet-5
+#base_url: https://openrouter.ai/api/v1
+#api_key_env: OPENROUTER_API_KEY
+#
+# Direct OpenAI:
+#engine: native
+#model: gpt-5.2
+#base_url: https://api.openai.com/v1
+#api_key_env: OPENAI_API_KEY
+#
+# Local Ollama (no key needed, but the var must exist — set it to "ollama"):
+#engine: native
+#model: llama3.3
+#base_url: http://localhost:11434/v1
+#api_key_env: OLLAMA_API_KEY
+#
+# Optional native-engine tuning:
+#temperature: 0.7
+#max_tokens: 4096              # 0/unset = let the provider decide
+#max_context_messages: 80      # history replayed per turn
+#search_api_key_env: TAVILY_API_KEY   # WebSearch provider key (or BRAVE_API_KEY)

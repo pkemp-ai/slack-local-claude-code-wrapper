@@ -42,11 +42,13 @@ async def run() -> None:
     )
     if not agent_def.system_prompt:
         log.warning(
-            "%s/%s is missing or empty — the agent will run as vanilla Claude Code. "
+            "%s/%s is missing or empty — the agent runs with no custom persona. "
             "Write one to give it a job, vibe, and rules.",
             config.agent_dir, SYSTEM_PROMPT_FILE,
         )
-    log.info("auth mode: %s", config.auth_summary())
+    log.info("engine: %s", listeners.engine_status(agent_def, config))
+    if agent_def.engine.engine == "native" and not agent_def.engine.model:
+        log.warning("agent.yaml sets engine: native but no model — every turn will fail")
     if not config.allowed_users:
         log.warning(
             "AGENT_ALLOWED_USERS is empty — ANY user who can see the bot can drive it "
@@ -55,6 +57,27 @@ async def run() -> None:
         )
     else:
         log.info("authorized users: %d configured", len(config.allowed_users))
+
+    if config.gated_tools:
+        log.info(
+            "approval gates: tools matching [%s] require in-Slack approval "
+            "(timeout %ds → deny)",
+            ", ".join(config.gated_tools), int(config.approval_timeout),
+        )
+        if config.approvers:
+            log.info("approvers: %d configured", len(config.approvers))
+        elif config.allowed_users:
+            log.warning(
+                "AGENT_APPROVERS is empty — falling back to AGENT_ALLOWED_USERS, "
+                "so anyone who can drive the agent can also approve its gated "
+                "actions. Set AGENT_APPROVERS to keep those roles separate."
+            )
+        else:
+            log.warning(
+                "AGENT_APPROVERS and AGENT_ALLOWED_USERS are both empty — ANY "
+                "user can approve gated actions, which defeats the gate. Set "
+                "AGENT_APPROVERS before shared use."
+            )
 
     store = SessionStore(config.sessions_file)
     store.load()

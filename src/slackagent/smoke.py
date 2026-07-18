@@ -19,8 +19,8 @@ import time
 
 from .agent_dir import load_agent
 from .config import Config
-from .runner import TurnEvent, run_turn
-from .slack.listeners import parse_input
+from .engines import TurnEvent, run_turn
+from .slack.listeners import engine_status, parse_input
 
 
 async def _smoke(prompt_text: str) -> int:
@@ -36,8 +36,11 @@ async def _smoke(prompt_text: str) -> int:
         return 2
 
     print(f"agent dir : {config.agent_dir}")
-    print(f"auth      : {config.auth_summary()}")
+    print(f"engine    : {engine_status(agent_def, config)}")
     print(f"prompt    : {parsed.prompt}")
+    if config.gated_tools:
+        print(f"NOTE      : AGENT_GATED_TOOLS ({', '.join(config.gated_tools)}) "
+              "is NOT enforced in smoke mode — approvals need Slack.")
     print("-" * 60)
 
     async def on_event(ev: TurnEvent) -> None:
@@ -57,7 +60,7 @@ async def _smoke(prompt_text: str) -> int:
     result = await run_turn(
         prompt=prompt,
         config=config,
-        agent_system_prompt=agent_def.system_prompt,
+        agent_def=agent_def,
         on_event=on_event,
     )
 

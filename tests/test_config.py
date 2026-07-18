@@ -126,3 +126,51 @@ def test_passthrough_env(monkeypatch):
 def test_auth_summary_mentions_missing_token():
     cfg = Config.from_env(require_slack=False)
     assert "UNSET" in cfg.auth_summary()
+
+
+# ── approval gates ──
+
+def test_gating_defaults_off():
+    cfg = Config.from_env(require_slack=False)
+    assert cfg.gated_tools == ()
+    assert cfg.approvers == frozenset()
+    assert cfg.approval_timeout == 3600.0
+
+
+def test_gated_tools_and_approvers_parsing(monkeypatch):
+    monkeypatch.setenv("AGENT_GATED_TOOLS", "mcp__hubspot__*, Write")
+    monkeypatch.setenv("AGENT_APPROVERS", "urev1, UREV2")
+    monkeypatch.setenv("AGENT_APPROVAL_TIMEOUT", "900")
+    cfg = Config.from_env(require_slack=False)
+    assert cfg.gated_tools == ("mcp__hubspot__*", "Write")
+    assert cfg.approvers == {"UREV1", "UREV2"}
+    assert cfg.approval_timeout == 900.0
+
+
+def test_approval_timeout_floor_and_bad_value(monkeypatch):
+    monkeypatch.setenv("AGENT_APPROVAL_TIMEOUT", "1")
+    assert Config.from_env(require_slack=False).approval_timeout == 30.0
+    monkeypatch.setenv("AGENT_APPROVAL_TIMEOUT", "soon")
+    assert Config.from_env(require_slack=False).approval_timeout == 3600.0
+
+
+def test_can_approve_uses_approver_list(monkeypatch):
+    monkeypatch.setenv("AGENT_ALLOWED_USERS", "UASK UREV1")
+    monkeypatch.setenv("AGENT_APPROVERS", "UREV1")
+    cfg = Config.from_env(require_slack=False)
+    assert cfg.can_approve("UREV1")
+    assert cfg.can_approve("urev1")       # ids normalize like allowed_users
+    assert not cfg.can_approve("UASK")    # may drive the agent, may NOT approve
+    assert not cfg.can_approve(None)
+
+
+def test_can_approve_falls_back_to_allowlist(monkeypatch):
+    monkeypatch.setenv("AGENT_ALLOWED_USERS", "UBOSS")
+    cfg = Config.from_env(require_slack=False)
+    assert cfg.can_approve("UBOSS")
+    assert not cfg.can_approve("USTRANGER")
+
+
+def test_can_approve_open_when_both_lists_empty():
+    # mirrors is_authorized's single-operator default; startup warns loudly
+    assert Config.from_env(require_slack=False).can_approve("UANYONE")

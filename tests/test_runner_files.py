@@ -1,4 +1,4 @@
-from slackagent.runner import uploadable_files
+from slackagent.engines import uploadable_files
 
 
 def test_uploadable_rejects_outside_agent_dir(tmp_path):

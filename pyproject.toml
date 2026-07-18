@@ -6,8 +6,10 @@ requires-python = ">=3.10"
 dependencies = [
     "slack-bolt>=1.21",
     "aiohttp>=3.9",        # AsyncApp + AsyncSocketModeHandler transport (not pulled in by default)
-    "claude-agent-sdk>=0.2",
+    "claude-agent-sdk>=0.2.118",  # approval gates need HookMatcher(timeout=...) on PreToolUse
     "python-dotenv>=1.0",
+    "openai>=1.60",        # native engine: any OpenAI-compatible endpoint (BYOK)
+    "mcp>=1.2",            # native engine: MCP client for agent/.mcp.json servers
 ]
 
 [project.scripts]
